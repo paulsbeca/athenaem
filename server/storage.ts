@@ -1,245 +1,332 @@
-import { 
-  User, InsertUser, 
-  Course, InsertCourse,
-  UserCourseProgress, InsertUserCourseProgress,
-  UserBadge, InsertUserBadge,
-  Certificate, InsertCertificate,
-  getLevelFromXp
-} from '../shared/schema.js';
+import {
+  users,
+  courses,
+  lessons,
+  enrollments,
+  badges,
+  userBadges,
+  certificates,
+  journalEntries,
+  type User,
+  type UpsertUser,
+  type Course,
+  type InsertCourse,
+  type Lesson,
+  type InsertLesson,
+  type Enrollment,
+  type InsertEnrollment,
+  type Badge,
+  type InsertBadge,
+  type UserBadge,
+  type Certificate,
+  type JournalEntry,
+  type InsertJournalEntry,
+} from "@shared/schema";
+import { db } from "./db";
+import { eq, and, sql, desc } from "drizzle-orm";
 
 export interface IStorage {
-  // Users
-  getUser(id: string): Promise<User | null>;
-  getUserByEmail(email: string): Promise<User | null>;
-  createUser(user: InsertUser): Promise<User>;
-  updateUser(id: string, updates: Partial<InsertUser>): Promise<User | null>;
-  updateUserXp(id: string, xpToAdd: number): Promise<User | null>;
+  // User operations (mandatory for Replit Auth)
+  getUser(id: string): Promise<User | undefined>;
+  upsertUser(user: UpsertUser): Promise<User>;
   
-  // Courses
-  getCourse(id: string): Promise<Course | null>;
-  getCourseByCode(code: string): Promise<Course | null>;
-  getAllCourses(): Promise<Course[]>;
-  getCoursesByWing(wing: string): Promise<Course[]>;
+  // Course operations
+  getCourses(wing?: string): Promise<Course[]>;
+  getCourse(id: string): Promise<Course | undefined>;
   createCourse(course: InsertCourse): Promise<Course>;
+  updateCourse(id: string, updates: Partial<InsertCourse>): Promise<Course | undefined>;
   
-  // User Progress
-  getUserProgress(userId: string, courseId: string): Promise<UserCourseProgress | null>;
-  getUserAllProgress(userId: string): Promise<UserCourseProgress[]>;
-  createOrUpdateProgress(progress: InsertUserCourseProgress): Promise<UserCourseProgress>;
-  markLessonComplete(userId: string, courseId: string, lessonId: string): Promise<UserCourseProgress | null>;
-  markRitualComplete(userId: string, courseId: string, ritualId: string): Promise<UserCourseProgress | null>;
-  addJournalEntry(userId: string, courseId: string, content: string): Promise<UserCourseProgress | null>;
+  // Lesson operations
+  getLessonsByCourse(courseId: string): Promise<Lesson[]>;
+  createLesson(lesson: InsertLesson): Promise<Lesson>;
   
-  // Badges
-  getUserBadges(userId: string): Promise<UserBadge[]>;
-  awardBadge(badge: InsertUserBadge): Promise<UserBadge>;
+  // Enrollment operations
+  getUserEnrollments(userId: string): Promise<(Enrollment & { course: Course })[]>;
+  enrollUser(enrollment: InsertEnrollment): Promise<Enrollment>;
+  updateEnrollmentProgress(userId: string, courseId: string, progress: number): Promise<void>;
+  completeEnrollment(userId: string, courseId: string): Promise<void>;
   
-  // Certificates
+  // Badge operations
+  getBadges(): Promise<Badge[]>;
+  getUserBadges(userId: string): Promise<(UserBadge & { badge: Badge })[]>;
+  awardBadge(userId: string, badgeId: string): Promise<UserBadge>;
+  
+  // Certificate operations
   getUserCertificates(userId: string): Promise<Certificate[]>;
-  issueCertificate(certificate: InsertCertificate): Promise<Certificate>;
-  verifyCertificate(verificationCode: string): Promise<Certificate | null>;
+  issueCertificate(userId: string, type: string, courseId?: string, badgeId?: string): Promise<Certificate>;
+  
+  // Journal operations
+  createJournalEntry(entry: InsertJournalEntry): Promise<JournalEntry>;
+  getUserJournalEntries(userId: string): Promise<JournalEntry[]>;
+  
+  // XP and Level operations
+  addXP(userId: string, xp: number): Promise<User>;
+  updateUserLevel(userId: string): Promise<User>;
+  
+  // Analytics
+  getStudentAnalytics(): Promise<{
+    totalStudents: number;
+    activeStudents: number;
+    levelDistribution: { level: string; count: number }[];
+  }>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User> = new Map();
-  private courses: Map<string, Course> = new Map();
-  private userProgress: Map<string, UserCourseProgress> = new Map();
-  private userBadges: Map<string, UserBadge> = new Map();
-  private certificates: Map<string, Certificate> = new Map();
-  private idCounter = 1;
-
-  private generateId(): string {
-    return (this.idCounter++).toString();
-  }
-
-  private generateVerificationCode(): string {
-    return Math.random().toString(36).substr(2, 9).toUpperCase();
-  }
-
-  // Users
-  async getUser(id: string): Promise<User | null> {
-    return this.users.get(id) || null;
-  }
-
-  async getUserByEmail(email: string): Promise<User | null> {
-    for (const user of this.users.values()) {
-      if (user.email === email) return user;
-    }
-    return null;
-  }
-
-  async createUser(userData: InsertUser): Promise<User> {
-    const user: User = {
-      id: this.generateId(),
-      ...userData,
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
-    this.users.set(user.id, user);
+export class DatabaseStorage implements IStorage {
+  // User operations (mandatory for Replit Auth)
+  async getUser(id: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, id));
     return user;
   }
 
-  async updateUser(id: string, updates: Partial<InsertUser>): Promise<User | null> {
-    const user = this.users.get(id);
-    if (!user) return null;
-    
-    const updatedUser: User = {
-      ...user,
-      ...updates,
-      updatedAt: new Date()
-    };
-    this.users.set(id, updatedUser);
-    return updatedUser;
+  async getAllUsers(): Promise<User[]> {
+    return await db.select().from(users);
   }
 
-  async updateUserXp(id: string, xpToAdd: number): Promise<User | null> {
-    const user = this.users.get(id);
-    if (!user) return null;
-    
-    const newXp = user.xp + xpToAdd;
-    const newLevel = getLevelFromXp(newXp);
-    
-    const updatedUser: User = {
-      ...user,
-      xp: newXp,
-      level: newLevel,
-      updatedAt: new Date()
-    };
-    this.users.set(id, updatedUser);
-    return updatedUser;
+  async upsertUser(userData: UpsertUser): Promise<User> {
+    const [user] = await db
+      .insert(users)
+      .values(userData)
+      .onConflictDoUpdate({
+        target: users.id,
+        set: {
+          ...userData,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return user;
   }
 
-  // Courses
-  async getCourse(id: string): Promise<Course | null> {
-    return this.courses.get(id) || null;
-  }
-
-  async getCourseByCode(code: string): Promise<Course | null> {
-    for (const course of this.courses.values()) {
-      if (course.code === code) return course;
+  // Course operations
+  async getCourses(wing?: string): Promise<Course[]> {
+    const query = db.select().from(courses);
+    if (wing) {
+      return await query.where(eq(courses.wing, wing));
     }
-    return null;
+    return await query;
   }
 
-  async getAllCourses(): Promise<Course[]> {
-    return Array.from(this.courses.values());
-  }
-
-  async getCoursesByWing(wing: string): Promise<Course[]> {
-    return Array.from(this.courses.values()).filter(course => course.wing === wing);
-  }
-
-  async createCourse(courseData: InsertCourse): Promise<Course> {
-    const course: Course = {
-      id: this.generateId(),
-      ...courseData,
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
-    this.courses.set(course.id, course);
+  async getCourse(id: string): Promise<Course | undefined> {
+    const [course] = await db.select().from(courses).where(eq(courses.id, id));
     return course;
   }
 
-  // User Progress
-  async getUserProgress(userId: string, courseId: string): Promise<UserCourseProgress | null> {
-    const key = `${userId}-${courseId}`;
-    return this.userProgress.get(key) || null;
+  async createCourse(course: InsertCourse): Promise<Course> {
+    const [newCourse] = await db.insert(courses).values(course).returning();
+    return newCourse;
   }
 
-  async getUserAllProgress(userId: string): Promise<UserCourseProgress[]> {
-    return Array.from(this.userProgress.values()).filter(progress => progress.userId === userId);
+  async updateCourse(id: string, updates: Partial<InsertCourse>): Promise<Course | undefined> {
+    const [updated] = await db
+      .update(courses)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(courses.id, id))
+      .returning();
+    return updated;
   }
 
-  async createOrUpdateProgress(progressData: InsertUserCourseProgress): Promise<UserCourseProgress> {
-    const key = `${progressData.userId}-${progressData.courseId}`;
-    const existing = this.userProgress.get(key);
+  // Lesson operations
+  async getLessonsByCourse(courseId: string): Promise<Lesson[]> {
+    return await db
+      .select()
+      .from(lessons)
+      .where(eq(lessons.courseId, courseId))
+      .orderBy(lessons.order);
+  }
+
+  async createLesson(lesson: InsertLesson): Promise<Lesson> {
+    const [newLesson] = await db.insert(lessons).values(lesson).returning();
+    return newLesson;
+  }
+
+  // Enrollment operations
+  async getUserEnrollments(userId: string): Promise<(Enrollment & { course: Course })[]> {
+    const results = await db
+      .select({
+        enrollment: enrollments,
+        course: courses
+      })
+      .from(enrollments)
+      .innerJoin(courses, eq(enrollments.courseId, courses.id))
+      .where(eq(enrollments.userId, userId));
     
-    const progress: UserCourseProgress = existing ? {
-      ...existing,
-      ...progressData
-    } : {
-      id: this.generateId(),
-      ...progressData,
-      startedAt: new Date(),
-      completedAt: null
-    };
+    return results.map(result => ({
+      ...result.enrollment,
+      course: result.course
+    }));
+  }
+
+  async getAllEnrollments(): Promise<(Enrollment & { course: Course; user: User })[]> {
+    const results = await db
+      .select({
+        enrollment: enrollments,
+        course: courses,
+        user: users
+      })
+      .from(enrollments)
+      .innerJoin(courses, eq(enrollments.courseId, courses.id))
+      .innerJoin(users, eq(enrollments.userId, users.id));
     
-    this.userProgress.set(key, progress);
-    return progress;
+    return results.map(result => ({
+      ...result.enrollment,
+      course: result.course,
+      user: result.user
+    }));
   }
 
-  async markLessonComplete(userId: string, courseId: string, lessonId: string): Promise<UserCourseProgress | null> {
-    const key = `${userId}-${courseId}`;
-    const progress = this.userProgress.get(key);
-    if (!progress) return null;
+  async enrollUser(enrollment: InsertEnrollment): Promise<Enrollment> {
+    const [newEnrollment] = await db.insert(enrollments).values(enrollment).returning();
+    return newEnrollment;
+  }
+
+  async updateEnrollmentProgress(userId: string, courseId: string, progress: number): Promise<void> {
+    await db
+      .update(enrollments)
+      .set({ progress })
+      .where(and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId)));
+  }
+
+  async completeEnrollment(userId: string, courseId: string): Promise<void> {
+    await db
+      .update(enrollments)
+      .set({ status: "completed", progress: 100, completedAt: new Date() })
+      .where(and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId)));
+  }
+
+  // Badge operations
+  async getBadges(): Promise<Badge[]> {
+    return await db.select().from(badges);
+  }
+
+  async getUserBadges(userId: string): Promise<(UserBadge & { badge: Badge })[]> {
+    const results = await db
+      .select({
+        userBadge: userBadges,
+        badge: badges
+      })
+      .from(userBadges)
+      .innerJoin(badges, eq(userBadges.badgeId, badges.id))
+      .where(eq(userBadges.userId, userId));
     
-    const completedLessons = [...(progress.completedLessons || []), lessonId];
-    const updatedProgress = { ...progress, completedLessons };
-    this.userProgress.set(key, updatedProgress);
-    return updatedProgress;
+    return results.map(result => ({
+      ...result.userBadge,
+      badge: result.badge
+    }));
   }
 
-  async markRitualComplete(userId: string, courseId: string, ritualId: string): Promise<UserCourseProgress | null> {
-    const key = `${userId}-${courseId}`;
-    const progress = this.userProgress.get(key);
-    if (!progress) return null;
-    
-    const completedRituals = [...(progress.completedRituals || []), ritualId];
-    const updatedProgress = { ...progress, completedRituals };
-    this.userProgress.set(key, updatedProgress);
-    return updatedProgress;
+  async awardBadge(userId: string, badgeId: string): Promise<UserBadge> {
+    const [newUserBadge] = await db
+      .insert(userBadges)
+      .values({ userId, badgeId })
+      .returning();
+    return newUserBadge;
   }
 
-  async addJournalEntry(userId: string, courseId: string, content: string): Promise<UserCourseProgress | null> {
-    const key = `${userId}-${courseId}`;
-    const progress = this.userProgress.get(key);
-    if (!progress) return null;
-    
-    const journalEntries = [...(progress.journalEntries || []), {
-      date: new Date().toISOString(),
-      content,
-      xpAwarded: 10
-    }];
-    const updatedProgress = { ...progress, journalEntries };
-    this.userProgress.set(key, updatedProgress);
-    return updatedProgress;
-  }
-
-  // Badges
-  async getUserBadges(userId: string): Promise<UserBadge[]> {
-    return Array.from(this.userBadges.values()).filter(badge => badge.userId === userId);
-  }
-
-  async awardBadge(badgeData: InsertUserBadge): Promise<UserBadge> {
-    const badge: UserBadge = {
-      id: this.generateId(),
-      ...badgeData,
-      earnedAt: new Date()
-    };
-    this.userBadges.set(badge.id, badge);
-    return badge;
-  }
-
-  // Certificates
+  // Certificate operations
   async getUserCertificates(userId: string): Promise<Certificate[]> {
-    return Array.from(this.certificates.values()).filter(cert => cert.userId === userId);
+    return await db
+      .select()
+      .from(certificates)
+      .where(eq(certificates.userId, userId))
+      .orderBy(desc(certificates.issuedAt));
   }
 
-  async issueCertificate(certData: InsertCertificate): Promise<Certificate> {
-    const certificate: Certificate = {
-      id: this.generateId(),
-      ...certData,
-      verificationCode: this.generateVerificationCode(),
-      issuedAt: new Date()
-    };
-    this.certificates.set(certificate.id, certificate);
+  async issueCertificate(userId: string, type: string, courseId?: string, badgeId?: string): Promise<Certificate> {
+    const [certificate] = await db
+      .insert(certificates)
+      .values({ userId, type, courseId, badgeId })
+      .returning();
     return certificate;
   }
 
-  async verifyCertificate(verificationCode: string): Promise<Certificate | null> {
-    for (const cert of this.certificates.values()) {
-      if (cert.verificationCode === verificationCode) return cert;
+  // Journal operations
+  async createJournalEntry(entry: InsertJournalEntry): Promise<JournalEntry> {
+    const [newEntry] = await db.insert(journalEntries).values(entry).returning();
+    
+    // Award XP for journal entry
+    if (entry.xpAwarded && entry.userId) {
+      await this.addXP(entry.userId, entry.xpAwarded);
     }
-    return null;
+    
+    return newEntry;
+  }
+
+  async getUserJournalEntries(userId: string): Promise<JournalEntry[]> {
+    return await db
+      .select()
+      .from(journalEntries)
+      .where(eq(journalEntries.userId, userId))
+      .orderBy(desc(journalEntries.createdAt));
+  }
+
+  // XP and Level operations
+  async addXP(userId: string, xp: number): Promise<User> {
+    const [user] = await db
+      .update(users)
+      .set({
+        xp: sql`${users.xp} + ${xp}`,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    // Check for level up
+    return await this.updateUserLevel(userId);
+  }
+
+  async updateUserLevel(userId: string): Promise<User> {
+    const user = await this.getUser(userId);
+    if (!user) throw new Error("User not found");
+
+    const userXp = user.xp || 0;
+    let newLevel = user.level;
+    if (userXp >= 1500) newLevel = "Archon";
+    else if (userXp >= 750) newLevel = "Acolyte";
+    else if (userXp >= 250) newLevel = "Prophyte";
+    else newLevel = "Neophyte";
+
+    if (newLevel !== user.level) {
+      const [updatedUser] = await db
+        .update(users)
+        .set({ level: newLevel, updatedAt: new Date() })
+        .where(eq(users.id, userId))
+        .returning();
+      return updatedUser;
+    }
+
+    return user;
+  }
+
+  // Analytics
+  async getStudentAnalytics(): Promise<{
+    totalStudents: number;
+    activeStudents: number;
+    levelDistribution: { level: string; count: number }[];
+  }> {
+    const totalStudents = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(users);
+
+    const activeStudents = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(sql`${users.updatedAt} >= NOW() - INTERVAL '30 days'`);
+
+    const levelDistribution = await db
+      .select({ 
+        level: users.level,
+        count: sql<number>`count(*)` 
+      })
+      .from(users)
+      .groupBy(users.level)
+      .where(sql`${users.level} IS NOT NULL`);
+
+    return {
+      totalStudents: totalStudents[0]?.count || 0,
+      activeStudents: activeStudents[0]?.count || 0,
+      levelDistribution,
+    };
   }
 }
+
+export const storage = new DatabaseStorage();
