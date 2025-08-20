@@ -98,7 +98,12 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #2d1b69 100%);
+    background: 
+      linear-gradient(rgba(15, 23, 42, 0.4), rgba(30, 41, 59, 0.6), rgba(45, 27, 105, 0.5)),
+      url('@assets/ChatGPT Image Aug 18, 2025, 07_28_56 PM_1755653986909.webp');
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
     min-height: 100vh;
   }
 }
@@ -136,15 +141,15 @@
     right: 0;
     bottom: 0;
     background-image: 
-      radial-gradient(2px 2px at 20px 30px, #fff, transparent),
-      radial-gradient(2px 2px at 40px 70px, rgba(45, 212, 191, 0.8), transparent),
-      radial-gradient(1px 1px at 90px 40px, rgba(168, 85, 247, 0.6), transparent),
-      radial-gradient(1px 1px at 130px 80px, #fff, transparent),
-      radial-gradient(2px 2px at 160px 30px, rgba(251, 191, 36, 0.8), transparent);
+      radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.3), transparent),
+      radial-gradient(2px 2px at 40px 70px, rgba(45, 212, 191, 0.4), transparent),
+      radial-gradient(1px 1px at 90px 40px, rgba(168, 85, 247, 0.3), transparent),
+      radial-gradient(1px 1px at 130px 80px, rgba(255, 255, 255, 0.2), transparent),
+      radial-gradient(2px 2px at 160px 30px, rgba(251, 191, 36, 0.4), transparent);
     background-repeat: repeat;
     background-size: 200px 100px;
     animation: float 20s linear infinite;
-    opacity: 0.6;
+    opacity: 0.3;
     z-index: 0;
   }
 }
